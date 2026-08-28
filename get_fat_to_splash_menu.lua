@@ -220,6 +220,36 @@ function Menu.new(Library: any, runtime: any): (any?, any?)
 			runtime:SetAutoCraftPets(value)
 		end,
 	})
+	local autoGoldPets = petManagement:Toggle({
+		Id = "auto-gold-pets",
+		Title = "Auto Gold Pets · 100%",
+		Description = "Uses exactly five matching normal non-exclusive pets, so the Gold machine is always at 100%.",
+		Default = false,
+		Persist = false,
+		Callback = function(value: boolean)
+			runtime:SetAutoGoldPets(value)
+		end,
+	})
+	local autoRainbowPets = petManagement:Toggle({
+		Id = "auto-rainbow-pets",
+		Title = "Auto Rainbow Pets · 100%",
+		Description = "Uses exactly five matching Golden non-exclusive pets, so the Rainbow machine is always at 100%.",
+		Default = false,
+		Persist = false,
+		Callback = function(value: boolean)
+			runtime:SetAutoRainbowPets(value)
+		end,
+	})
+	local autoDeletePets = petManagement:Toggle({
+		Id = "auto-delete-pets",
+		Title = "Auto Delete 30 at Full",
+		Description = "At full inventory, deletes up to 30 weakest unequipped, unlocked normal pets. Machine batches stay protected.",
+		Default = false,
+		Persist = false,
+		Callback = function(value: boolean)
+			runtime:SetAutoDeletePets(value)
+		end,
+	})
 	local autoEquipBestPets = petManagement:Toggle({
 		Id = "auto-equip-best-pets",
 		Title = "Auto Equip Best Pets",
@@ -241,6 +271,11 @@ function Menu.new(Library: any, runtime: any): (any?, any?)
 	local hatchRequestValue = petState:KeyValue({ Id = "hatch-requests", Label = "Hatch starts", Value = "0" })
 	local eventHatchValue = petState:KeyValue({ Id = "event-hatches", Label = "Event eggs", Value = "0" })
 	local petCraftValue = petState:KeyValue({ Id = "pet-crafts", Label = "Craft runs", Value = "0" })
+	local goldPetValue = petState:KeyValue({ Id = "gold-pet-conversions", Label = "Gold crafts", Value = "0" })
+	local rainbowPetValue =
+		petState:KeyValue({ Id = "rainbow-pet-conversions", Label = "Rainbow crafts", Value = "0" })
+	local deletedPetValue = petState:KeyValue({ Id = "deleted-pets", Label = "Pets deleted", Value = "0" })
+	local deleteBatchValue = petState:KeyValue({ Id = "delete-batches", Label = "Delete batches", Value = "0" })
 	local equipBestValue = petState:KeyValue({ Id = "equip-best-actions", Label = "Equip updates", Value = "0" })
 
 	local statusTab = window:Tab({ Id = "status", Title = "Status", Icon = "activity" })
@@ -282,6 +317,9 @@ function Menu.new(Library: any, runtime: any): (any?, any?)
 			HatchEgg = hatchEgg,
 			AutoEventEgg = autoEventEgg,
 			AutoCraftPets = autoCraftPets,
+			AutoGoldPets = autoGoldPets,
+			AutoRainbowPets = autoRainbowPets,
+			AutoDeletePets = autoDeletePets,
 			AutoRebirth = autoRebirth,
 			AutoAchievements = autoAchievements,
 			AutoBuyTrail = autoBuyTrail,
@@ -365,6 +403,10 @@ function Menu.new(Library: any, runtime: any): (any?, any?)
 		hatchRequestValue:SetValue(tostring(snapshot.hatchRequests))
 		eventHatchValue:SetValue(tostring(snapshot.eventHatchRequests))
 		petCraftValue:SetValue(tostring(snapshot.petCraftRequests))
+		goldPetValue:SetValue(tostring(snapshot.goldPetConversions))
+		rainbowPetValue:SetValue(tostring(snapshot.rainbowPetConversions))
+		deletedPetValue:SetValue(tostring(snapshot.deletedPets))
+		deleteBatchValue:SetValue(tostring(snapshot.deletePetBatches))
 		equipBestValue:SetValue(tostring(snapshot.equipBestActions))
 		rebirthValue:SetValue(tostring(snapshot.rebirthRequests))
 		achievementValue:SetValue(tostring(snapshot.achievementClaims))

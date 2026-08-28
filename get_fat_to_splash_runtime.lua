@@ -12,6 +12,8 @@ local JUMP_INTERVAL = 8
 local JUMP_TOTAL_TIME = 2.6
 local REMOTE_SETTLE_TIME = 0.75
 local AUTOMATION_TICK = 0.25
+local PET_MACHINE_INPUTS = 5
+local AUTO_DELETE_BATCH = 30
 local AUTOMATION_INTERVALS = {
 	hatch = 1.5,
 	eventEgg = 1.5,
@@ -22,7 +24,10 @@ local AUTOMATION_INTERVALS = {
 	food = 5,
 	equipBestPets = 3,
 	craftPets = 2,
+	goldPets = 2,
+	rainbowPets = 2,
 	timeRewards = 2,
+	deletePets = 5,
 }
 local AUTOMATION_LABELS = {
 	hatch = "Auto Hatch",
@@ -34,7 +39,10 @@ local AUTOMATION_LABELS = {
 	food = "Auto Food",
 	equipBestPets = "Equip Best Pets",
 	craftPets = "Auto Craft Pets",
+	goldPets = "Auto Gold Pets",
+	rainbowPets = "Auto Rainbow Pets",
 	timeRewards = "Time Rewards",
+	deletePets = "Auto Delete",
 }
 local ONLINE_TIME_FALLBACK = { 60, 180, 300, 480, 600, 900, 1200, 1500, 1800, 2400, 3000, 5400 }
 local HATCH_CLEANUP_LEASE = "GetFatToSplashHatchCleanupLease"
@@ -263,6 +271,11 @@ function Runtime.new(): any
 	local trail = requireChild(endpoints, "Trail")
 	local pet = requireChild(endpoints, "Pet")
 	local onlineGift = requireChild(endpoints, "OnlineGift")
+	local config = requireChild(ReplicatedStorage, "Config")
+	local petHelperModule = requireChild(config, "PetHelper")
+	assert(petHelperModule:IsA("ModuleScript"), "Get Fat To Splash runtime: PetHelper is not a ModuleScript")
+	local petHelper = require(petHelperModule)
+	assert(type(petHelper) == "table", "Get Fat To Splash runtime: PetHelper unavailable")
 	local multiplierFunction, multiplierIndex, multiplierSetter = locateEatMultiplier()
 	local hatchFunction, hatchIndex, hatchGetter = locateHatchSelection()
 	local eventSpinFunction, eventSpinIndex, eventSpinGetter = locatePetEventSpins()
@@ -302,6 +315,10 @@ function Runtime.new(): any
 		_luckDataRemote = requireRemote(luck, "GetDataRF", "RemoteFunction"),
 		_luckUpdateRemote = requireRemote(luck, "UpdateDataRE", "RemoteEvent"),
 		_craftPetsRemote = requireRemote(pet, "UpStarAllRE", "RemoteEvent"),
+		_goldenPetRemote = requireRemote(pet, "GoldenPetRF", "RemoteFunction"),
+		_rainbowPetRemote = requireRemote(pet, "RainbowPetRF", "RemoteFunction"),
+		_petHelper = petHelper,
+		_deletePetsRemote = requireRemote(pet, "DeletePetRE", "RemoteEvent"),
 		_rebirthRemote = requireRemote(rebirth, "TryRebirthRE", "RemoteEvent"),
 		_achievementDataRemote = requireRemote(achieve, "GetDataRF", "RemoteFunction"),
 		_claimAchievementRemote = requireRemote(achieve, "ClaimAchieveRE", "RemoteEvent"),
@@ -326,13 +343,17 @@ function Runtime.new(): any
 			food = false,
 			equipBestPets = false,
 			craftPets = false,
+			goldPets = false,
+			rainbowPets = false,
 			timeRewards = false,
+			deletePets = false,
 		},
 		_automationGeneration = {},
 		_nextAutomationAt = {},
 		_eatGeneration = 0,
 		_jumpGeneration = 0,
 		_nextJumpAt = 0,
+		_nextPetMutationAt = 0,
 		_multiplierFunction = multiplierFunction,
 		_multiplierIndex = multiplierIndex,
 		_multiplierSetter = multiplierSetter,
@@ -375,6 +396,10 @@ function Runtime.new(): any
 		_hatchRequests = 0,
 		_eventHatchRequests = 0,
 		_petCraftRequests = 0,
+		_goldPetConversions = 0,
+		_rainbowPetConversions = 0,
+		_deletedPets = 0,
+		_deletePetBatches = 0,
 		_purchaseRequests = {
 			food = 0,
 			splash = 0,
@@ -757,8 +782,20 @@ function Runtime:SetAutoRebirth(enabled: any): boolean
 	return self:_setAutomation("rebirth", enabled)
 end
 
+function Runtime:SetAutoGoldPets(enabled: any): boolean
+	return self:_setAutomation("goldPets", enabled)
+end
+
+function Runtime:SetAutoRainbowPets(enabled: any): boolean
+	return self:_setAutomation("rainbowPets", enabled)
+end
+
 function Runtime:SetAutoAchievements(enabled: any): boolean
 	return self:_setAutomation("achievements", enabled)
+end
+
+function Runtime:SetAutoDeletePets(enabled: any): boolean
+	return self:_setAutomation("deletePets", enabled)
 end
 
 function Runtime:SetAutoBuyTrail(enabled: any): boolean
@@ -935,12 +972,252 @@ function Runtime:_automationCurrent(name: string, generation: number): boolean
 	return not self._destroyed and self._automation[name] == true and self._automationGeneration[name] == generation
 end
 
+function Runtime:_machineBatch(data: any, kind: string): ({ [string]: boolean }?, string?)
+	if type(data) ~= "table" then
+		return nil, nil
+	end
+	local groups: { [string]: { string } } = {}
+	for _, poolName in ipairs({ "freepool", "racepool" }) do
+		local pool = data[poolName]
+		if type(pool) == "table" then
+			for uuid, petInfo in pairs(pool) do
+				if type(uuid) == "string" and type(petInfo) == "table" and type(petInfo.id) == "string" then
+					local isGolden = petInfo.golden == true
+					local isRainbow = petInfo.rainbow == true
+					local correctKind = if kind == "gold"
+						then not isGolden and not isRainbow
+						else isGolden and not isRainbow
+					local rarityOk, rarity = pcall(self._petHelper.getPetRarity, petInfo.id)
+					if correctKind and rarityOk and rarity ~= "Exclusive" then
+						local signature = table.concat({ petInfo.id, tostring(tonumber(petInfo.star) or 0) }, "|")
+						local group = groups[signature]
+						if group == nil then
+							group = {}
+							groups[signature] = group
+						end
+						table.insert(group, uuid)
+					end
+				end
+			end
+		end
+	end
+
+	local signatures = {}
+	for signature, group in pairs(groups) do
+		if #group >= PET_MACHINE_INPUTS then
+			table.insert(signatures, signature)
+		end
+	end
+	table.sort(signatures)
+	local signature = signatures[1]
+	if signature == nil then
+		return nil, nil
+	end
+	local group = groups[signature]
+	table.sort(group)
+	local selection = {}
+	for index = 1, PET_MACHINE_INPUTS do
+		selection[group[index]] = true
+	end
+	return selection, signature
+end
+
+function Runtime:_convertPetMachine(
+	name: string,
+	generation: number,
+	kind: string,
+	remote: any,
+	counterName: string,
+	label: string
+)
+	local now = os.clock()
+	if now < self._nextPetMutationAt then
+		self._nextAutomationAt[name] = self._nextPetMutationAt
+		return
+	end
+	local data = self._petDataRemote:InvokeServer()
+	if not self:_automationCurrent(name, generation) then
+		return
+	end
+	local selection = self:_machineBatch(data, kind)
+	if selection == nil then
+		return
+	end
+
+	self._nextPetMutationAt = os.clock() + REMOTE_SETTLE_TIME
+	local invokeOk, converted = pcall(remote.InvokeServer, remote, selection)
+	if not invokeOk then
+		error(converted, 0)
+	end
+	if converted ~= true then
+		self._nextAutomationAt[name] = os.clock() + 10
+		self._lastAction = label .. " machine rejected batch"
+		return
+	end
+	self._nextAutomationAt[name] = os.clock() + AUTOMATION_INTERVALS[name]
+	self[counterName] += 1
+	self._lastAction = label .. " pet crafted at 100%"
+end
+
+function Runtime:_goldReserve(data: any): { [string]: boolean }
+	local groups: { [string]: { string } } = {}
+	for _, poolName in ipairs({ "freepool", "racepool" }) do
+		local pool = if type(data) == "table" then data[poolName] else nil
+		if type(pool) == "table" then
+			for uuid, petInfo in pairs(pool) do
+				if
+					type(uuid) == "string"
+					and type(petInfo) == "table"
+					and type(petInfo.id) == "string"
+					and petInfo.golden ~= true
+					and petInfo.rainbow ~= true
+				then
+					local rarityOk, rarity = pcall(self._petHelper.getPetRarity, petInfo.id)
+					if rarityOk and rarity ~= "Exclusive" then
+						local signature = table.concat({ petInfo.id, tostring(tonumber(petInfo.star) or 0) }, "|")
+						local group = groups[signature]
+						if group == nil then
+							group = {}
+							groups[signature] = group
+						end
+						table.insert(group, uuid)
+					end
+				end
+			end
+		end
+	end
+
+	local selectedGroup = nil
+	local selectedSignature = nil
+	for signature, group in pairs(groups) do
+		if
+			#group < PET_MACHINE_INPUTS
+			and (selectedGroup == nil or #group > #selectedGroup or (#group == #selectedGroup and signature < selectedSignature))
+		then
+			selectedGroup = group
+			selectedSignature = signature
+		end
+	end
+	local reserve = {}
+	for _, uuid in ipairs(selectedGroup or {}) do
+		reserve[uuid] = true
+	end
+	return reserve
+end
+
+function Runtime:_autoDeletePets(generation: number)
+	local now = os.clock()
+	if now < self._nextPetMutationAt then
+		self._nextAutomationAt.deletePets = self._nextPetMutationAt
+		return
+	end
+	local inventory = self._petInventoryRemote:InvokeServer()
+	if not self:_automationCurrent("deletePets", generation) then
+		return
+	end
+	local capacity = if type(inventory) == "table" then tonumber(inventory.total) else nil
+	if capacity == nil or capacity <= 0 then
+		return
+	end
+	local data = self._petDataRemote:InvokeServer()
+	if not self:_automationCurrent("deletePets", generation) or type(data) ~= "table" then
+		return
+	end
+	local petCount = 0
+	for _, poolName in ipairs({ "freepool", "racepool" }) do
+		local pool = data[poolName]
+		if type(pool) == "table" then
+			for _ in pairs(pool) do
+				petCount += 1
+			end
+		end
+	end
+	if petCount < capacity then
+		return
+	end
+
+	if self._automation.goldPets and self:_machineBatch(data, "gold") ~= nil then
+		return
+	end
+	if self._automation.rainbowPets and self:_machineBatch(data, "rainbow") ~= nil then
+		return
+	end
+	local reserve = if self._automation.goldPets then self:_goldReserve(data) else {}
+	local candidates = {}
+	for uuid, petInfo in pairs(data.freepool or {}) do
+		if
+			type(uuid) == "string"
+			and type(petInfo) == "table"
+			and reserve[uuid] ~= true
+			and petInfo.isLock ~= true
+			and petInfo.golden ~= true
+			and petInfo.rainbow ~= true
+			and type(petInfo.id) == "string"
+		then
+			local rarityOk, rarity = pcall(self._petHelper.getPetRarity, petInfo.id)
+			local addOk, add = pcall(self._petHelper.getPetRealAdd, petInfo)
+			if rarityOk and rarity ~= "Exclusive" and addOk and finite(add) then
+				table.insert(candidates, { uuid = uuid, add = add })
+			end
+		end
+	end
+	table.sort(candidates, function(left, right)
+		return if left.add == right.add then left.uuid < right.uuid else left.add < right.add
+	end)
+	local deleteCount = math.min(AUTO_DELETE_BATCH, #candidates)
+	if deleteCount == 0 then
+		return
+	end
+	local selection = {}
+	for index = 1, deleteCount do
+		selection[candidates[index].uuid] = true
+	end
+
+	self._nextPetMutationAt = os.clock() + REMOTE_SETTLE_TIME
+	self._deletePetsRemote:FireServer(selection)
+	task.wait(REMOTE_SETTLE_TIME)
+	local refreshed = self._petDataRemote:InvokeServer()
+	if
+		type(refreshed) ~= "table"
+		or type(refreshed.freepool) ~= "table"
+		or type(refreshed.racepool) ~= "table"
+	then
+		self._nextAutomationAt.deletePets = os.clock() + 10
+		self._lastAction = "Auto Delete result unavailable"
+		return
+	end
+	local remaining = {}
+	for _, poolName in ipairs({ "freepool", "racepool" }) do
+		for uuid in pairs(refreshed[poolName]) do
+			remaining[uuid] = true
+		end
+	end
+	local removed = 0
+	for uuid in pairs(selection) do
+		if remaining[uuid] ~= true then
+			removed += 1
+		end
+	end
+	if removed == 0 then
+		self._nextAutomationAt.deletePets = os.clock() + 10
+		self._lastAction = "Auto Delete batch rejected"
+		return
+	end
+	self._nextAutomationAt.deletePets = os.clock() + AUTOMATION_INTERVALS.deletePets
+	self._deletedPets += removed
+	self._deletePetBatches += 1
+	self._lastAction = "Deleted " .. tostring(removed) .. " weakest pets at full inventory"
+end
+
 function Runtime:_craftPets(generation: number)
+	if os.clock() < self._nextPetMutationAt then
+		return
+	end
 	local data = self._petDataRemote:InvokeServer()
 	if not self:_automationCurrent("craftPets", generation) or type(data) ~= "table" then
 		return
 	end
-	local counts = {}
+	local groups = {}
 	for _, poolName in ipairs({ "freepool", "racepool" }) do
 		local pool = data[poolName]
 		if type(pool) == "table" then
@@ -948,20 +1225,43 @@ function Runtime:_craftPets(generation: number)
 				if type(petInfo) == "table" then
 					local star = tonumber(petInfo.star) or 0
 					if type(petInfo.id) == "string" and star < 3 then
+						local isGolden = petInfo.golden == true
+						local isRainbow = petInfo.rainbow == true
 						local signature = table.concat({
 							petInfo.id,
 							tostring(star),
-							tostring(petInfo.golden == true),
-							tostring(petInfo.rainbow == true),
+							tostring(isGolden),
+							tostring(isRainbow),
 						}, "|")
-						counts[signature] = (counts[signature] or 0) + 1
+						local group = groups[signature]
+						if group == nil then
+							local rarityOk, rarity = pcall(self._petHelper.getPetRarity, petInfo.id)
+							group = {
+								count = 0,
+								golden = isGolden,
+								rainbow = isRainbow,
+								machineEligible = rarityOk and rarity ~= "Exclusive",
+							}
+							groups[signature] = group
+						end
+						group.count += 1
 					end
 				end
 			end
 		end
 	end
-	for _, count in pairs(counts) do
-		if count >= 3 then
+	for _, group in pairs(groups) do
+		if group.count >= 3 and group.machineEligible then
+			local reservedForGold = self._automation.goldPets and not group.golden and not group.rainbow
+			local reservedForRainbow = self._automation.rainbowPets and group.golden and not group.rainbow
+			if reservedForGold or reservedForRainbow then
+				return
+			end
+		end
+	end
+	for _, group in pairs(groups) do
+		if group.count >= 3 then
+			self._nextPetMutationAt = os.clock() + REMOTE_SETTLE_TIME
 			self._craftPetsRemote:FireServer()
 			self._petCraftRequests += 1
 			self._lastAction = "Crafting pet stars"
@@ -1179,6 +1479,26 @@ function Runtime:_runAutomation(name: string, generation: number)
 		self:_equipBestPets(generation)
 	elseif name == "craftPets" then
 		self:_craftPets(generation)
+	elseif name == "goldPets" then
+		self:_convertPetMachine(
+			"goldPets",
+			generation,
+			"gold",
+			self._goldenPetRemote,
+			"_goldPetConversions",
+			"Golden"
+		)
+	elseif name == "rainbowPets" then
+		self:_convertPetMachine(
+			"rainbowPets",
+			generation,
+			"rainbow",
+			self._rainbowPetRemote,
+			"_rainbowPetConversions",
+			"Rainbow"
+		)
+	elseif name == "deletePets" then
+		self:_autoDeletePets(generation)
 	elseif name == "timeRewards" then
 		self:_claimTimeRewards(generation)
 	end
@@ -1300,6 +1620,9 @@ function Runtime:Snapshot(): { [string]: any }
 		autoBuyFood = self._automation.food,
 		autoEquipBestPets = self._automation.equipBestPets,
 		autoCraftPets = self._automation.craftPets,
+		autoGoldPets = self._automation.goldPets,
+		autoRainbowPets = self._automation.rainbowPets,
+		autoDeletePets = self._automation.deletePets,
 		autoTimeRewards = self._automation.timeRewards,
 		eatInterval = EAT_INTERVAL,
 		jumpInterval = JUMP_INTERVAL,
@@ -1333,6 +1656,10 @@ function Runtime:Snapshot(): { [string]: any }
 		hatchRequests = self._hatchRequests,
 		eventHatchRequests = self._eventHatchRequests,
 		petCraftRequests = self._petCraftRequests,
+		goldPetConversions = self._goldPetConversions,
+		rainbowPetConversions = self._rainbowPetConversions,
+		deletedPets = self._deletedPets,
+		deletePetBatches = self._deletePetBatches,
 		rebirthRequests = self._rebirthRequests,
 		achievementClaims = self._achievementClaims,
 		trailPurchases = self._trailPurchases,

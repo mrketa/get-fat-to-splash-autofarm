@@ -16,6 +16,9 @@ local expectedControls = {
 	"HatchEgg",
 	"AutoEventEgg",
 	"AutoCraftPets",
+	"AutoGoldPets",
+	"AutoRainbowPets",
+	"AutoDeletePets",
 	"AutoRebirth",
 	"AutoAchievements",
 	"AutoBuyTrail",
@@ -39,6 +42,9 @@ local expectedSetters = {
 	"SetAutoHatch",
 	"SetAutoEventEgg",
 	"SetAutoCraftPets",
+	"SetAutoGoldPets",
+	"SetAutoRainbowPets",
+	"SetAutoDeletePets",
 	"SetSelectedEgg",
 	"GetEggCatalog",
 	"SetAutoRebirth",
@@ -60,6 +66,9 @@ assert(
 	snapshot.autoHatch == false
 		and snapshot.autoEventEgg == false
 		and snapshot.autoCraftPets == false
+		and snapshot.autoGoldPets == false
+		and snapshot.autoRainbowPets == false
+		and snapshot.autoDeletePets == false
 		and snapshot.autoRebirth == false
 		and snapshot.autoAchievements == false
 		and snapshot.autoBuyTrail == false
@@ -74,6 +83,10 @@ assert(
 	snapshot.hatchRequests == 0
 		and snapshot.eventHatchRequests == 0
 		and snapshot.petCraftRequests == 0
+		and snapshot.goldPetConversions == 0
+		and snapshot.rainbowPetConversions == 0
+		and snapshot.deletedPets == 0
+		and snapshot.deletePetBatches == 0
 		and snapshot.rebirthRequests == 0
 		and snapshot.achievementClaims == 0
 		and snapshot.trailPurchases == 0
@@ -135,6 +148,10 @@ return {
 	eventSpins = snapshot.eventSpins,
 	eggChoices = #eggCatalog,
 	controls = #expectedControls,
+	goldPetConversions = snapshot.goldPetConversions,
+	rainbowPetConversions = snapshot.rainbowPetConversions,
+	deletedPets = snapshot.deletedPets,
+	deletePetBatches = snapshot.deletePetBatches,
 	bestPet = snapshot.bestPetId,
 	bestPetChance = snapshot.bestPetChance,
 	pityProgress = snapshot.pityProgress,
